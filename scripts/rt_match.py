@@ -48,11 +48,18 @@ CITIES = ["bogota", "boston", "brisbane", "casablanca", "kualalumpur",
 # fleet while a feed that is merely asleep EMPTIES — so a stale age is only called frozen when the
 # feed is still carrying a fleet. The same age/fleet pair that tells should-rebuild.py "not drift,
 # don't rebuild" tells this check "but say so" — deliberately complementary, not contradictory.
-STALE_MAX_AGE = 900.0      # entity p50 age (s) above which a feed still carrying a fleet is frozen
+#
+# The age bar is deliberately high. A first cut at 15 minutes fired on 2026-11-27 at 23:31 Bogotá on a
+# 32-minute staleness that was just the feed updating slowly as the service day wound down, not a
+# freeze. A real freeze is hours (the first one ran 13h), and no feed still carrying thousands of
+# vehicles is legitimately an hour stale — if the fleet were moving, fresh positions would arrive. So
+# one hour: a little detection latency (the hourly watchdog catches it next pass) in exchange for not
+# crying freeze on an ordinary late-night lull.
+STALE_MAX_AGE = 3600.0     # entity p50 age (s) above which a feed still carrying a fleet is frozen
 STALE_MIN_VEHICLES = 10    # ...and "a fleet" is at least this many vehicles, so a quiet night is not stale
 
 
-def sample(base: str, city: str, timeout: float = 30) -> dict:
+def sample(base: str, city: str, timeout: float = 60) -> dict:
     url = f"{base}/v1/cities/{city}/health"
     req = urllib.request.Request(url, headers={"User-Agent": "opentransit-rt-match"})
     try:

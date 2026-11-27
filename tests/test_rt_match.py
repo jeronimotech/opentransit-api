@@ -48,9 +48,15 @@ def test_old_age_just_under_the_fleet_floor_is_not_stale():
 
 
 def test_age_at_the_threshold_is_not_yet_stale():
-    # Strictly greater-than, so the boundary itself holds.
-    assert is_stale(row(age=900.0, vehicles=6700), max_age=900.0) is False
-    assert is_stale(row(age=901.0, vehicles=6700), max_age=900.0) is True
+    # Strictly greater-than, so the boundary itself holds (default bar is 1h = 3600s).
+    assert is_stale(row(age=3600.0, vehicles=6700)) is False
+    assert is_stale(row(age=3601.0, vehicles=6700)) is True
+
+
+def test_a_late_night_lull_is_not_stale():
+    # The 2026-11-27 23:31 Bogotá false positive: 32-minute staleness with a thinning fleet is the
+    # feed updating slowly as service winds down, not a freeze. Below the 1h bar, so no alarm.
+    assert is_stale(row(age=1934.0, vehicles=2037)) is False
 
 
 def test_unreadable_health_is_not_stale():

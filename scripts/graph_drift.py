@@ -193,8 +193,15 @@ def check(city_id: str, threshold: float) -> dict:
 
 
 # ----------------------------------------------- is a measured drift actionable *today*?
-def fetch_health(base: str, city_id: str, timeout: float = 30) -> dict:
-    """The API's own /health for a city; {'__error__': ...} if it can't be read."""
+def fetch_health(base: str, city_id: str, timeout: float = 60) -> dict:
+    """The API's own /health for a city; {'__error__': ...} if it can't be read.
+
+    The timeout is generous because /health can take ~30s for a few cities: its on-demand car probe
+    (ondemand.probe -> route()) blocks on a slow OTP query for brisbane/roma/santiago while
+    bogota/lisboa/toronto answer in under a second. A 30s client timeout JUST missed them, so their
+    signal came back 'unknown' and a drifted-but-fine city (brisbane/roma read rtById 99-100% =
+    steady) failed the drift alarm loud. 60s reads the real signal instead of failing on slowness.
+    """
     url = f"{base}/v1/cities/{city_id}/health"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:

@@ -31,11 +31,13 @@ on:
     - cron: "41 10-23 * * *"
     - cron: "41 0-4 * * *"
   workflow_dispatch:
-# Separate jobs, because the check name is the alert. And only the ones that are *ours to know about
-# today* may turn a run red: `drift` (rebuild the graph), `feed` (re-ingest) and `freshness` (the
-# upstream feed froze — ours to report and route, even when the fix is the agency's). Everything
-# that is somebody else's to fix and can wait goes to an issue instead. The rule learned the hard
-# way: a red that cannot be acted on today teaches everyone to ignore the red that can.
+# Separate jobs, because the check name is the alert. Only the ones that are *ours to act on today*
+# may turn a run red: `drift` (rebuild the graph) and `feed` (re-ingest). Everything that is somebody
+# else's to fix keeps a standing issue instead — `calendar` (the agency republishes its calendar)
+# and `freshness` (an upstream positions feed froze: the agency's to thaw, our graph is fine). The
+# rule learned the hard way: a red that cannot be acted on today teaches everyone to ignore the red
+# that can. The hourly watchdog routine emails the moment a feed freezes; `freshness` here is the
+# in-repo record that opens and closes itself alongside it.
 #
 # The two hourly crons above are for `freshness` alone. A workflow can't bind a cron to one job, so
 # the daily trio gate themselves to their own three entries (and to manual dispatch); `freshness`
@@ -131,12 +133,56 @@ jobs:
   # fleet while its timestamps stop advancing. Overlap stays 100 % and rtById stays high on the
   # fossils, so `drift` and `feed` both read healthy — only entity age betrays it. Runs hourly (it is
   # the one check with no gate), and is cheap: one /health per city, stdlib only, no pip install.
+  #
+  # A frozen feed is the agency's to thaw, not ours, so — like `calendar` — it must NOT turn the run
+  # red every hour (that is the noise this whole workflow fought to kill). It keeps ONE standing issue
+  # instead: opened when a feed is confirmed frozen, its body refreshed silently each hour (an edit
+  # notifies nobody), closed when every feed is fresh again. The watchdog routine is the push alert;
+  # this is the durable record. `rt_match.py --fail-on-stale` still exits 1 on a freeze — that exit
+  # code drives the issue, it does not fail the job.
   freshness:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      issues: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with: { python-version: "3.12" }
-      - name: a positions feed that froze — a fleet on stale timestamps
-        run: python scripts/rt_match.py --fail-on-stale
+      - name: positions feeds that froze
+        id: check
+        run: |
+          set +e
+          python scripts/rt_match.py --fail-on-stale | tee stale.txt
+          echo "rc=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+      - name: keep one standing issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title='Feed de posiciones congelado'
+          num="$(gh issue list --state open --search "$title in:title" --json number --jq '.[0].number // empty')"
+          {
+            echo 'Un feed GTFS-realtime sigue respondiendo 200 con flota completa pero sus timestamps'
+            echo 'dejaron de avanzar: los pasajeros ven posiciones fósiles mientras overlap y rtById se'
+            echo 'ven sanos. Lo arregla la agencia (el proveedor), no nosotros — el grafo está bien, no'
+            echo 'es un rebuild. Vive aquí en vez de poner el run en rojo cada hora, igual que las'
+            echo 'alertas de calendario; la routine horaria además avisa por correo.'
+            echo
+            echo "Refrescado por \`graph-drift\` (freshness) el $(date -u '+%F %H:%M') UTC. Se cierra solo cuando todo vuelve a estar fresco."
+            echo
+            echo '```'
+            cat stale.txt
+            echo '```'
+          } > body.md
+          if [ "${{ steps.check.outputs.rc }}" != "0" ]; then
+            if [ -n "$num" ]; then
+              gh issue edit "$num" --body-file body.md      # an edit notifies nobody; a comment would
+              echo "refreshed issue #$num"
+            else
+              gh issue create --title "$title" --body-file body.md
+            fi
+          elif [ -n "$num" ]; then
+            gh issue close "$num" --comment 'Todos los feeds volvieron a estar frescos.'
+          else
+            echo 'every feed fresh'
+          fi
