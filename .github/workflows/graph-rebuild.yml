@@ -1,7 +1,8 @@
 name: graph-rebuild
-# The remediation half of graph-drift. That workflow (and app/ops_alerts.py) only *detect*; a rebuild
-# needs a 14 GB heap, more than a hosted runner has, so it runs on a self-hosted macOS runner — the
-# one workstation big enough. This decides what the city actually needs from production's own /health
+# The remediation half of graph-drift. That workflow (and app/ops_alerts.py) only *detect*; this one
+# acts. The heavy build runs inside the OTP Docker image (which bundles its own JDK 25) on a plain
+# GitHub-hosted runner, so no self-hosted macOS workstation and no host Java are needed — the schedule
+# no longer depends on one machine being awake. This decides what the city needs from production's /health
 # (scripts/should-rebuild.py, which encodes the runbook so the machine does not re-learn the Oct-2026
 # lessons) and only then acts: rebuild the graph, or re-ingest a partial feed, or do nothing.
 #
@@ -11,9 +12,10 @@ name: graph-rebuild
 #   * it NEVER rebuilds on the drift number alone — rebuild only when rtById has fallen too (realtime
 #     switched to the new numbering). Rebuilding before that collapsed the match on 2026-10-06.
 #
-# One-time setup: register the runner (Settings → Actions → Runners → New self-hosted runner, macOS),
-# label it `graph-builder`; set repo secrets RAILWAY_TOKEN_PROD (a DURABLE account/team token — project
-# tokens expire) and, optionally, OPS_TELEGRAM_BOT_TOKEN / OPS_TELEGRAM_CHAT_ID.
+# One-time setup: set repo secret RAILWAY_TOKEN_PROD (a DURABLE account/team token — project tokens
+# expire, and a dead token here is a half-applied rebuild) and, optionally, OPS_TELEGRAM_BOT_TOKEN /
+# OPS_TELEGRAM_CHAT_ID; set yourself as the required reviewer on the `graph-deploy` Environment
+# (Settings → Environments) so every deploy waits for one approval. No runner to register any more.
 on:
   workflow_dispatch:
     inputs:
@@ -75,9 +77,13 @@ jobs:
   act:
     needs: decide
     if: needs.decide.outputs.action == 'rebuild' || needs.decide.outputs.action == 'reingest'
-    runs-on: [self-hosted, macOS, graph-builder]
+    # GitHub-hosted (ubuntu-latest = 4 vCPU / 16 GB). On Linux scripts/build-graph.sh uses the OTP
+    # Docker image, which bundles its own JDK 25 and gets the host's full RAM (no VM), so neither the
+    # old self-hosted macOS runner nor a host Java 25 is needed. If a city's build ever OOMs the
+    # 16 GB runner, move THIS job to a larger runner (e.g. a 32/64 GB label) — nothing else changes.
+    runs-on: ubuntu-latest
     environment: graph-deploy          # the approval gate — a reviewer must release this job
-    timeout-minutes: 45
+    timeout-minutes: 60
     permissions:
       contents: write                   # gh release create/upload + the trip_ids_url commit
     env:
@@ -88,6 +94,15 @@ jobs:
       DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt
+      - name: install the Railway CLI          # preinstalled on the old mac runner; not on ubuntu
+        run: npm i -g @railway/cli
+      - name: git identity for the trip_ids_url commit
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
       - name: rebuild + deploy
         if: needs.decide.outputs.action == 'rebuild'
         run: scripts/rebuild-deploy.sh "$CITY"
