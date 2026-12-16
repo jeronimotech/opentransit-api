@@ -6,16 +6,17 @@ name: graph-rebuild
 # (scripts/should-rebuild.py, which encodes the runbook so the machine does not re-learn the Oct-2026
 # lessons) and only then acts: rebuild the graph, or re-ingest a partial feed, or do nothing.
 #
-# Two guard rails, on purpose:
-#   * the `act` job runs in the `graph-deploy` Environment, so a reviewer approves before anything
-#     deploys. Set that environment's required reviewer to yourself in repo Settings → Environments.
+# Guard rail, on purpose:
 #   * it NEVER rebuilds on the drift number alone — rebuild only when rtById has fallen too (realtime
 #     switched to the new numbering). Rebuilding before that collapsed the match on 2026-10-06.
+# The `act` job runs in the `graph-deploy` Environment for secret scoping + a deployment log, but as of
+# 2026-12-15 that environment has NO required reviewer: the scheduled rebuild deploys to prod unattended.
+# (To re-add a human approval gate: Settings → Environments → graph-deploy → required reviewers.)
 #
 # One-time setup: set repo secret RAILWAY_TOKEN_PROD (a DURABLE account/team token — project tokens
 # expire, and a dead token here is a half-applied rebuild) and, optionally, OPS_TELEGRAM_BOT_TOKEN /
-# OPS_TELEGRAM_CHAT_ID; set yourself as the required reviewer on the `graph-deploy` Environment
-# (Settings → Environments) so every deploy waits for one approval. No runner to register any more.
+# OPS_TELEGRAM_CHAT_ID. No runner to register any more, and no approval gate — the schedule is fully
+# automatic (Telegram pings on each run so you still hear about it).
 on:
   workflow_dispatch:
     inputs:
@@ -82,7 +83,7 @@ jobs:
     # old self-hosted macOS runner nor a host Java 25 is needed. If a city's build ever OOMs the
     # 16 GB runner, move THIS job to a larger runner (e.g. a 32/64 GB label) — nothing else changes.
     runs-on: ubuntu-latest
-    environment: graph-deploy          # the approval gate — a reviewer must release this job
+    environment: graph-deploy          # secret scoping + deployment log (no required reviewer — fully automatic)
     timeout-minutes: 60
     permissions:
       contents: write                   # gh release create/upload + the trip_ids_url commit
